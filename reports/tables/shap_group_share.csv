@@ -1,0 +1,6 @@
+group,n_features,total_mean_abs_shap,share_pct
+Application (raw),120,1.930781,53.99601
+Application-only ratios,6,0.28142187,7.8702135
+Relational rollups,156,1.2962321,36.250286
+Relational ratios,12,0.06734948,1.8834882
+RELATIONAL (rollups + relational ratios),168,1.3635815,38.133774

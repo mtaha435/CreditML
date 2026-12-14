@@ -1,0 +1,10 @@
+\begin{tabular}{lccccc}
+\toprule
+Model & PR-AUC & ROC-AUC & Macro-F1@0.5 & Macro-F1 (opt) & Brier \\
+\midrule
+A: LogReg (application) & 0.2205 $\pm$ 0.0064 & 0.7464 $\pm$ 0.0053 & 0.5307 $\pm$ 0.0021 & 0.6020 $\pm$ 0.0051 & 0.2034 $\pm$ 0.0009 \\
+B: LogReg (+relational) & 0.2438 $\pm$ 0.0073 & 0.7659 $\pm$ 0.0047 & 0.5433 $\pm$ 0.0014 & 0.6132 $\pm$ 0.0052 & 0.1958 $\pm$ 0.0009 \\
+C: LightGBM (application) & 0.2421 $\pm$ 0.0064 & 0.7573 $\pm$ 0.0043 & 0.5461 $\pm$ 0.0016 & 0.6120 $\pm$ 0.0034 & 0.1877 $\pm$ 0.0017 \\
+D: LightGBM (+relational) & 0.2768 $\pm$ 0.0058 & 0.7844 $\pm$ 0.0035 & 0.5713 $\pm$ 0.0034 & 0.6267 $\pm$ 0.0031 & 0.1709 $\pm$ 0.0042 \\
+\bottomrule
+\end{tabular}

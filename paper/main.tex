@@ -1,0 +1,313 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{url}
+\usepackage[T1]{fontenc}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\graphicspath{{../reports/figures/}}
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125em X}}
+
+\begin{document}
+
+\title{A Data Mining Approach to Credit Default Prediction Using Relational Financial History, Unsupervised Behavioral Profiling, and Algorithmic Fairness Auditing}
+
+\author{\IEEEauthorblockN{Mohamed Taha}
+\IEEEauthorblockA{M.S. in Data Science and Analytics, Georgia State University\\
+CSC 6740 Data Mining, Course Project}}
+
+\maketitle
+
+\begin{abstract}
+Consumer credit scorecards are traditionally built from the static data supplied at the moment of application. We study whether aggregating multi-table relational financial history (credit-bureau records, previous loan applications, point-of-sale and credit-card balances, and installment repayments) improves default detection, which behaviors drive risk, whether borrowers form behavioral risk strata, and whether this history reduces or amplifies demographic disparities. On the Home Credit Default Risk data (307,511 applicants, 8.07\% defaults) we run a controlled 2$\times$2 ablation (logistic regression and LightGBM, each with and without relational features) under leak-free 5-fold cross-validation. Relational history raises PR-AUC from 0.2205 to 0.2438 for logistic regression and from 0.2421 to 0.2768 for LightGBM; paired bootstrap intervals exclude zero in both cases. Exact TreeSHAP shows that relational features carry 38.1\% of total attribution, led by a bureau debt-to-credit ratio, with non-linear tipping points such as a card utilization of about 0.88. K-Means on behavioral features yields three weakly separated risk strata (default rates 7.0\%--10.4\%, $\chi^2=150.8$, $p<10^{-27}$ in every fold); restricting clustering to top-SHAP features sharpens separation but is label-guided. In a Fairlearn audit at a matched 20\% flag rate, relational history lowers every gender and age gap, whereas withholding gender and age (fairness through unawareness) widens the age gap. TPR-parity post-processing closes the equal-opportunity gap to below 0.01 at a macro-F1 cost of at most 0.008, but relies on group-specific thresholds that are legally restricted in U.S.\ consumer credit.
+\end{abstract}
+
+\begin{IEEEkeywords}
+credit default prediction, relational feature engineering, gradient boosting, SHAP, K-Means, algorithmic fairness, post-processing
+\end{IEEEkeywords}
+
+%% ------------------------------------------------------------------
+\section{Introduction}
+Credit underwriting models typically weigh self-reported application attributes such as income, age, and employment length. Lenders also hold far richer transactional histories: bureau tradelines, earlier applications and their outcomes, card utilization, and installment repayment timeliness. These histories are spread over several one-to-many tables and must be aggregated before a tabular learner can use them. They are also behavioral rather than demographic, which raises a fairness question: does conditioning on conduct narrow or widen the performance gaps between protected groups?
+
+We address four research questions on the Home Credit Default Risk benchmark.
+\begin{itemize}
+\item \textbf{Q1 (utility).} Does adding two-stage relational features significantly improve default detection for both a linear and a gradient-boosted model?
+\item \textbf{Q2 (attribution).} Which relational features and ratios explain default risk best, and do they exhibit non-linear tipping points?
+\item \textbf{Q3 (typology).} Does a K-Means partition of borrowers on conduct alone give risk strata with significantly different default rates?
+\item \textbf{Q4 (fairness).} Does relational history reduce or amplify disparities across gender and age, and can post-processing restore parity at acceptable cost?
+\end{itemize}
+
+Our contributions are (i) a controlled ablation that isolates the effect of the feature set, with four complementary significance tests suited to small-$K$ cross-validation; (ii) a SHAP-based attribution of relational versus application features, including binned tipping points and subgroup attribution disparities; (iii) an honest assessment of how much behavioral structure unsupervised clustering finds, including a top-SHAP variant; and (iv) a fairness audit that compares aware and unaware models at a matched operating point and quantifies the cost of cross-fitted post-processing.
+
+%% ------------------------------------------------------------------
+\section{Related Work}
+Gradient-boosted trees are the dominant method for tabular credit data~\cite{ke2017lightgbm}. Under class imbalance, the area under the precision--recall curve is more informative than ROC-AUC~\cite{saito2015pr}, so we use PR-AUC as the primary metric. Comparing models by cross-validated scores requires care: fold training sets overlap, so the plain paired $t$-test is anti-conservative, and Nadeau and Bengio proposed a variance correction~\cite{nadeau2003inference}. For attribution we use Shapley values~\cite{lundberg2017unified} computed exactly for trees~\cite{lundberg2020local}. On fairness, we use the definitions of demographic parity and equality of opportunity~\cite{hardt2016equality}, the critique that ignoring protected attributes does not ensure fairness~\cite{dwork2012fairness}, post-processing threshold optimization as implemented in Fairlearn~\cite{bird2020fairlearn}, and the legal setting of disparate impact~\cite{barocas2016big}.
+
+%% ------------------------------------------------------------------
+\section{Data and Feature Engineering}
+\subsection{Data}
+The Home Credit Default Risk data~\cite{homecredit} contain 307,511 labelled applications (24,825 defaults, 8.07\%) and six auxiliary tables: bureau (1.72M loans), bureau balance (27.3M monthly rows), previous applications (1.67M), POS-cash balances (10.0M), credit-card balances (3.84M), and installment payments (13.6M). The Kaggle test set has no labels and is not used; all results are out-of-fold (OOF) on the training set.
+
+\subsection{Two-stage relational aggregation}
+Auxiliary tables are reduced to one row per applicant in two stages. For the bureau branch, monthly status records are first collapsed per credit line (817,395 lines) and then rolled up with the bureau loans into 69 applicant-level features. For the previous-application branch, POS-cash, credit-card, and installment tables are summarized per contract and joined to previous applications before a final applicant-level rollup into 85 features. Rolling up directly would let long monthly histories dominate; the first stage prevents this. Two flags, \texttt{BUREAU\_HAS\_HISTORY} and \texttt{PREV\_HAS\_HISTORY}, separate ``no history'' from ``zero''. Eighteen domain ratios (e.g., debt-to-credit, utilization, refusal ratio, installment shortfall to income) complete the relational set. The application baseline has 120 raw attributes; the relational matrix adds 168 relational features and 6 application-time ratios, for 294 model inputs.
+
+\subsection{Cleaning}
+The 365243 sentinel in \texttt{DAYS\_EMPLOYED} (18.0\% of rows, default rate 5.4\% versus 8.7\% otherwise) is mapped to missing, infinities from ratios become missing, and string columns become categorical. These are row-wise, label-free operations.
+
+%% ------------------------------------------------------------------
+\section{Methods}
+\subsection{Validation protocol}
+Five stratified folds (seed 42) are fixed once; each has an identical default rate of 8.07\%. Every fitted component (imputers, scalers, PCA, K-Means, encoders, threshold optimizers) is fitted on training folds only.
+
+\subsection{Ablation}
+Four models form a 2$\times$2 design: A, logistic regression on application features; B, logistic regression with relational features; C, LightGBM on application features; D, LightGBM with relational features. Logistic regression uses balanced class weights with in-fold median imputation, scaling, and one-hot encoding. LightGBM uses \texttt{scale\_pos\_weight}, 1000 trees at learning rate 0.03, 31 leaves, depth 6, 0.8 row and column subsampling, and early stopping (50 rounds on PR-AUC) on an inner 10\% holdout of each training fold. Models are deliberately untuned so that the feature set is the only experimental factor.
+
+\subsection{Significance testing}
+With $K=5$ folds, each test has limitations: the exact Wilcoxon test cannot give a two-sided $p$ below $0.0625$, and the paired $t$-test ignores overlap between training sets. We therefore report the paired $t$-test, exact Wilcoxon, the Nadeau--Bengio corrected resampled $t$-test~\cite{nadeau2003inference}, and a paired bootstrap (500 resamples) of the pooled-OOF PR-AUC difference.
+
+\subsection{Behavioral clustering}
+The behavioral subspace consists of the 168 relational numeric features (bureau, previous-application, and behavioral ratio columns); application-time and demographic columns are excluded. In each training fold we impute medians, apply $\log(1{+}x)$ to columns with $|\text{skew}|>1.5$, standardize, and retain principal components covering at least 90\% of the variance (44--45 components). K-Means is swept over $k=3,\dots,8$ and $k^\ast$ is chosen by combined elbow and silhouette (computed on a 20k subsample). Validation rows are assigned to the nearest training centroid, and cluster--default association is tested by a $\chi^2$ test of independence. We also run a variant that clusters only the top-$N$ features by mean $|\text{SHAP}|$ from Model D; because that selection uses the target, we repeat it with per-fold rankings from training-fold LightGBM split gain.
+
+\subsection{Explainability}
+We compute exact path-dependent TreeSHAP for Model D with LightGBM's \texttt{pred\_contrib} on each row using the fold model that did not train on it, giving a 307,511$\times$294 attribution matrix. Additivity is asserted, and values match \texttt{shap.TreeExplainer} exactly. Features are grouped as application raw, application-only ratios, relational rollups, and relational ratios. A tipping point is the interpolated feature value at which the binned-median SHAP curve (25 quantile bins) settles from negative to non-negative. For subgroup disparities, mean $|\text{SHAP}|$ is compared across gender (Mann--Whitney) and age brackets (Kruskal--Wallis) with Benjamini--Hochberg correction~\cite{benjamini1995controlling}; among the top 50 features, a non-protected feature is flagged when its relative importance difference is at least 0.25 with $q<10^{-3}$, and Spearman correlation with age and gender checks for proxying.
+
+\subsection{Fairness audit and mitigation}
+Gender (excluding four \texttt{XNA} rows) and age (under 25, 25--34, 35--49, 50+) are audited with Fairlearn \texttt{MetricFrame}. Because demographic parity depends strongly on the threshold, all models are compared at a matched operating point that flags the top 20\% of scores. We report the demographic parity difference (DP), the equal-opportunity gap (maximum TPR difference between groups), and the FPR gap, with 300-resample paired bootstrap intervals for model differences. Two unaware models, C\_U and D\_U, withhold \texttt{CODE\_GENDER}, \texttt{DAYS\_BIRTH} and the age-derived employment-to-age ratio. For mitigation we apply Fairlearn's \texttt{ThresholdOptimizer} to Model D's OOF scores under two constraints: TPR parity (equal opportunity) and equalized odds. The optimizer for each fold is fitted on the other four folds' OOF predictions and applied to the held-out fold. A Pareto sweep mixes the unconstrained and mitigated classifiers, and cost is measured by macro-F1 and balanced accuracy, because the PR-AUC of a randomized classifier is dominated by ties.
+
+%% ------------------------------------------------------------------
+\section{Results}
+\subsection{Q1: Predictive utility of relational history}
+Table~\ref{tab:ablation} and Fig.~\ref{fig:prroc} summarize the ablation. Relational features improve both families on every one of the five folds: PR-AUC rises by 0.0233 for logistic regression and 0.0347 for LightGBM, ROC-AUC by 0.0195 and 0.0270. The non-linear learner benefits more, consistent with relational ratios having threshold effects. Table~\ref{tab:tests} shows the corrected tests. All three parametric $p$-values are small, the Wilcoxon $p$ sits at its floor of 0.0625 (all five folds agree in sign), and the pooled bootstrap intervals exclude zero, so we reject $H_{0}$ for both families. Brier scores are not calibrated because of class weighting and are shown only for completeness.
+
+\begin{table}[t]
+\caption{Ablation results, mean $\pm$ std over 5 folds.}
+\label{tab:ablation}
+\centering
+\small
+\begin{tabular}{llccc}
+\toprule
+ & Model & PR-AUC & ROC-AUC & Brier \\
+\midrule
+A & LogReg, application & .2205 $\pm$ .0064 & .7464 $\pm$ .0053 & .2034 \\
+B & LogReg, +relational & .2438 $\pm$ .0073 & .7659 $\pm$ .0047 & .1958 \\
+C & LightGBM, application & .2421 $\pm$ .0064 & .7573 $\pm$ .0043 & .1877 \\
+D & LightGBM, +relational & \textbf{.2768} $\pm$ .0058 & \textbf{.7844} $\pm$ .0035 & .1709 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\caption{Paired tests on PR-AUC (difference = relational $-$ application).}
+\label{tab:tests}
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcccc}
+\toprule
+Comparison & $\Delta$ & $t$-test $p$ & NB $p$ & Boot.\ 95\% CI \\
+\midrule
+B $-$ A (linear) & +.0233 & $1.2\times10^{-5}$ & $6.2\times10^{-5}$ & [.0204, .0255] \\
+D $-$ C (boosted) & +.0347 & $3.1\times10^{-8}$ & $1.6\times10^{-7}$ & [.0316, .0372] \\
+\bottomrule
+\end{tabular}
+\\[2pt]
+\footnotesize Exact Wilcoxon $p=0.0625$ in both (minimum attainable for $K=5$).
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{pr_roc_curves_ablation.png}
+\caption{Pooled OOF precision--recall and ROC curves for models A--D.}
+\label{fig:prroc}
+\end{figure}
+
+\subsection{Q2: Which behaviors drive risk}
+Table~\ref{tab:shap} splits total mean $|\text{SHAP}|$ by feature group. Relational features contribute 38.1\% of total attribution (36.3\% from rollups, 1.9\% from relational ratios) despite being only a subset of inputs, while application features contribute 61.9\%. The three external-source scores still lead (\texttt{EXT\_SOURCE\_2}, \texttt{\_3}, \texttt{\_1}), and the top relational feature is \texttt{BUREAU\_DEBT\_CREDIT\_RATIO\_MAX} at rank four; nine of the top 25 features are relational (Fig.~\ref{fig:beeswarm}).
+
+\begin{table}[t]
+\caption{Share of total mean $|\text{SHAP}|$ in Model D by feature group.}
+\label{tab:shap}
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+Group & Features & Share (\%) \\
+\midrule
+Application (raw) & 120 & 54.0 \\
+Application-only ratios & 6 & 7.9 \\
+Relational rollups & 156 & 36.3 \\
+Relational ratios & 12 & 1.9 \\
+\midrule
+\textit{All relational} & 168 & \textit{38.1} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{shap_beeswarm_top25.png}
+\caption{SHAP summary of the top 25 features of Model D.}
+\label{fig:beeswarm}
+\end{figure}
+
+Binned-median SHAP curves reveal non-linear thresholds (Table~\ref{tab:tip}, Fig.~\ref{fig:dep}). Risk contributions turn positive when peak card utilization exceeds about 0.88, when the maximum bureau debt-to-credit ratio exceeds about 0.91, when an applicant has more than about 3.6 active bureau loans, and when the share of refused previous applications exceeds about 0.21. Not every hypothesized ratio is informative: installment shortfall relative to income shows essentially no effect, and the maximum installment payment rate is monotonically \emph{protective} (Spearman $-0.86$ with its SHAP values), so it has no tipping point.
+
+\begin{table}[t]
+\caption{Tipping points $x^\ast$ from binned-median SHAP.}
+\label{tab:tip}
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+Feature & $x^\ast$ & Spearman($x$, SHAP) \\
+\midrule
+\texttt{PREV\_CC\_UTILIZATION\_MAX\_MAX} & 0.88 & 0.88 \\
+\texttt{BUREAU\_DEBT\_CREDIT\_RATIO\_MAX} & 0.91 & 0.78 \\
+\texttt{BUREAU\_ACTIVE\_COUNT} & 3.6 & 0.29 \\
+\texttt{PREV\_REFUSAL\_RATIO} & 0.21 & 0.77 \\
+\texttt{PREV\_CNT\_PAYMENT\_MAX} & 28.3 & 0.61 \\
+\texttt{PREV\_CNT\_PAYMENT\_MEAN} & 16.9 & 0.87 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.85\textwidth]{shap_dependence_ratios.png}
+\caption{SHAP dependence of selected relational ratios.}
+\label{fig:dep}
+\end{figure*}
+
+\subsection{Q3: Behavioral risk strata}
+The sweep selects $k^\ast=3$. Validation default rates are 10.4\%, 7.8\%, and 7.0\% (relative risk 1.28, 0.96, 0.87), with $\chi^2=150.8$ (2 d.f., $p=1.8\times10^{-33}$). Across all five folds $\chi^2$ ranges over 124.8--153.9 and $p<10^{-27}$, so the stratification is stable. The effect is small, however: silhouette is only 0.07--0.09 and the default rate varies by about 3.3 points, so we describe the groups as \emph{risk strata of a continuum} rather than distinct typologies. The highest-risk stratum is characterized by high installment shortfall relative to income and high shortfall sums, the next by large previous application amounts.
+
+\emph{Top-SHAP variant.} Following a suggestion to cluster only on the most important features, we ran K-Means on the top $N\in\{10,20\}$ features by mean $|\text{SHAP}|$, from either the behavioral pool or all numeric features without protected attributes (Table~\ref{tab:shapkm}). The behavioral top-10 gives $k^\ast=3$, a silhouette of 0.26 (about three times higher), and default rates from 7.1\% to 14.0\%. The high-risk group (about 0.6\% of rows) has high bureau debt-to-credit ratios, and the middle group has late-payment features. Using the pool with application features separates risk most (4.0\%--15.3\%) but yields credit-score bands driven by \texttt{EXT\_SOURCE\_*} rather than behavior. Two caveats apply. First, because features were chosen with the target, a significant $\chi^2$ is expected and is not independent evidence of structure; re-ranking features within each training fold by LightGBM gain selects on average 8--9 of the same 10 features and gives similar $\chi^2$ (247 versus 227 for the behavioral top-10), which bounds but does not remove this circularity. Second, part of the higher silhouette simply reflects fewer, cleaner dimensions.
+
+\begin{table}[t]
+\caption{K-Means on top-SHAP features (fold 0; $\chi^2$ mean over folds).}
+\label{tab:shapkm}
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcccccc}
+\toprule
+Pool & $N$ & $k^\ast$ & Silh. & Rate range (\%) & Mean $\chi^2$ \\
+\midrule
+All 168 behavioral & 168 & 3 & .07--.09 & 7.0--10.4 & 150.8 \\
+Behavioral & 10 & 3 & .26 & 7.1--14.0 & 227 \\
+Behavioral & 20 & 3 & .22 & 7.2--14.0 & 201 \\
+All numeric & 10 & 4 & .11 & 4.0--15.3 & 1753 \\
+All numeric & 20 & 5 & .11 & 5.0--14.3 & 496 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.9\columnwidth]{cluster_default_rates.png}
+\caption{Validation default rate by behavioral cluster (all 168 behavioral features).}
+\label{fig:clusters}
+\end{figure}
+
+\subsection{Q4: Fairness}
+\emph{Base rates differ.} Men default at 10.1\% versus 7.0\% for women; under-25s at 12.3\% versus 5.7\% for ages 50+. This matters for interpreting demographic parity.
+
+\emph{Relational history reduces disparities.} Table~\ref{tab:audit} gives the audit at the 20\% flag rate. Moving from C to D lowers every gap, and all paired bootstrap intervals for the differences exclude zero: the gender equal-opportunity gap falls by 0.028 (95\% CI $[0.019, 0.038]$) and the age gap by 0.055 ($[0.035, 0.076]$). The gain comes from improved detection of groups that application data miss: the TPR for women rises from 0.455 to 0.512 and for ages 50+ from 0.330 to 0.404. A substantial age gap remains for D (TPR 0.40 for 50+ against about 0.72 for under-25s), mostly because younger applicants have higher base rates and more are flagged.
+
+\emph{Unawareness is not enough.} Removing gender and age lowers the gender gap (EO 0.119 $\to$ 0.070 for D $\to$ D\_U) but \emph{raises} the age gap by 0.042 (CI $[0.030, 0.058]$). Subgroup SHAP explains why: 15 non-protected top-50 features are flagged for age (five relational) and three for gender (one relational), and age is carried by proxies such as \texttt{EXT\_SOURCE\_1} (Spearman 0.60 with age) and \texttt{ORGANIZATION\_TYPE}. Model D itself uses \texttt{CODE\_GENDER} (rank 8) and \texttt{DAYS\_BIRTH} (rank 16) directly.
+
+\begin{table}[t]
+\caption{Fairness audit at a matched 20\% flag rate: demographic parity difference (DP) and equal-opportunity gap (EO).}
+\label{tab:audit}
+\centering
+\small
+\begin{tabular}{llcccc}
+\toprule
+ & & \multicolumn{2}{c}{Gender} & \multicolumn{2}{c}{Age} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}
+Model & Features & DP & EO & DP & EO \\
+\midrule
+C & LightGBM, application & .124 & .147 & .313 & .368 \\
+D & LightGBM, +relational & .110 & .119 & .294 & .313 \\
+C\_U & C, unaware & .091 & .101 & .386 & .428 \\
+D\_U & D, unaware & \textbf{.077} & \textbf{.070} & .348 & .355 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fairness_disparity_comparison.png}
+\caption{Disparity metrics for aware and unaware models.}
+\label{fig:fair}
+\end{figure}
+
+\emph{Post-processing is cheap for equal opportunity.} Table~\ref{tab:mitig} shows cross-fitted \texttt{ThresholdOptimizer} results on Model D at balanced-accuracy thresholds. TPR-parity closes the equal-opportunity gap to 0.001 for gender and 0.009 for age, with macro-F1 changes of $+0.000$ and $-0.008$. Full equalized odds also equalizes FPRs and costs more ($-0.015$ for gender, $-0.049$ for age). Selection rates are only partly equalized under TPR parity (residual DP 0.032 for gender and 0.086 for age), which is expected when base rates differ and should not be read as a failure. The Pareto sweep (Fig.~\ref{fig:pareto}) traces the trade-off between the unconstrained and mitigated endpoints by mixing the two classifiers.
+
+\begin{table}[t]
+\caption{Post-processing Model D (cross-fitted). EO = equal-opportunity gap, DP = demographic parity difference.}
+\label{tab:mitig}
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llcccc}
+\toprule
+Attr. & Variant & Macro-F1 & Bal.\ acc. & EO & DP \\
+\midrule
+\multirow{3}{*}{Gender} & Unconstrained & .553 & .714 & .106 & .141 \\
+ & TPR parity & .553 & .711 & .001 & .032 \\
+ & Equalized odds & .538 & .704 & .001 & .013 \\
+\midrule
+\multirow{3}{*}{Age} & Unconstrained & .553 & .714 & .283 & .372 \\
+ & TPR parity & .545 & .706 & .009 & .086 \\
+ & Equalized odds & .504 & .680 & .013 & .025 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{pareto_fairness_utility_curve.png}
+\caption{Fairness--utility Pareto sweep (mixtures of unconstrained and mitigated classifiers).}
+\label{fig:pareto}
+\end{figure}
+
+%% ------------------------------------------------------------------
+\section{Discussion and Limitations}
+\textbf{Practical meaning.} A gain of 0.03 PR-AUC on a 8\% base rate is modest in absolute terms but consistent, and relational history is the more valuable of the two additions to a boosted model. The SHAP tipping points are directly usable as monitoring thresholds. Relational features add rather than replace application information: external scores still dominate.
+
+\textbf{Fairness caveats.} The mitigation uses group-specific thresholds, so it uses a protected attribute at decision time. In U.S.\ consumer credit this is restricted by ECOA and Regulation B, so Table~\ref{tab:mitig} is a trade-off analysis, not a deployable policy. Equalizing TPRs is one fairness notion among several, and the base-rate differences mean that parity in selection rates and parity in error rates cannot generally be achieved together. Audits are single-attribute; intersections such as gender$\times$age are not analyzed. The fairness cost uses matched but different operating points for audit (top 20\%) and mitigation (balanced-accuracy thresholds), although conclusions agree.
+
+\textbf{Methodological caveats.} Models are untuned by design, so absolute scores are below tuned Kaggle solutions. We did not engineer two planned features (an active-to-closed bureau ratio and a delinquency velocity). Cross-fitted mitigation uses other folds' OOF scores, which come from models that did train on the held-out fold, a mild dependence typical of stacking. Clustering structure is weak, and the top-SHAP variant is label-guided. All results derive from a single dataset and a single random seed for the fold split.
+
+%% ------------------------------------------------------------------
+\section{Conclusion}
+Relational financial history significantly improves default detection for both linear and boosted models, with the larger gain for LightGBM (+0.035 PR-AUC), and contributes 38\% of the attribution of the best model while exposing interpretable tipping points. Behavioral clusters stratify risk only weakly, and clustering on top-SHAP features sharpens this at the price of label guidance. For fairness, adding history reduces gender and age gaps, withholding protected attributes can backfire through proxies, and equal-opportunity post-processing is cheap but legally constrained. Future work includes hyperparameter tuning, intersectional audits, calibration, and fairness-aware training that avoids decision-time use of protected attributes.
+
+%% ------------------------------------------------------------------
+\section*{Reproducibility}
+Code, fixed fold indices, cached OOF predictions, and all tables and figures are in the project repository; every number in this paper is read from \texttt{reports/tables} and can be regenerated with the commands in the README.
+
+\begin{thebibliography}{00}
+\bibitem{homecredit} Home Credit Group, ``Home Credit Default Risk,'' Kaggle competition dataset, 2018. [Online]. Available: https://www.kaggle.com/c/home-credit-default-risk
+\bibitem{ke2017lightgbm} G. Ke \emph{et al.}, ``LightGBM: A highly efficient gradient boosting decision tree,'' in \emph{Advances in Neural Information Processing Systems 30}, 2017.
+\bibitem{saito2015pr} T. Saito and M. Rehmsmeier, ``The precision-recall plot is more informative than the ROC plot when evaluating binary classifiers on imbalanced datasets,'' \emph{PLoS ONE}, vol. 10, no. 3, e0118432, 2015.
+\bibitem{nadeau2003inference} C. Nadeau and Y. Bengio, ``Inference for the generalization error,'' \emph{Machine Learning}, vol. 52, no. 3, pp. 239--281, 2003.
+\bibitem{lundberg2017unified} S. M. Lundberg and S.-I. Lee, ``A unified approach to interpreting model predictions,'' in \emph{Advances in Neural Information Processing Systems 30}, 2017.
+\bibitem{lundberg2020local} S. M. Lundberg \emph{et al.}, ``From local explanations to global understanding with explainable AI for trees,'' \emph{Nature Machine Intelligence}, vol. 2, no. 1, pp. 56--67, 2020.
+\bibitem{hardt2016equality} M. Hardt, E. Price, and N. Srebro, ``Equality of opportunity in supervised learning,'' in \emph{Advances in Neural Information Processing Systems 29}, 2016.
+\bibitem{dwork2012fairness} C. Dwork, M. Hardt, T. Pitassi, O. Reingold, and R. Zemel, ``Fairness through awareness,'' in \emph{Proc. ITCS}, 2012, pp. 214--226.
+\bibitem{bird2020fairlearn} S. Bird \emph{et al.}, ``Fairlearn: A toolkit for assessing and improving fairness in AI,'' Microsoft, Tech.\ Rep.\ MSR-TR-2020-32, 2020.
+\bibitem{barocas2016big} S. Barocas and A. D. Selbst, ``Big data's disparate impact,'' \emph{California Law Review}, vol. 104, no. 3, pp. 671--732, 2016.
+\bibitem{benjamini1995controlling} Y. Benjamini and Y. Hochberg, ``Controlling the false discovery rate: A practical and powerful approach to multiple testing,'' \emph{J. R. Stat. Soc. B}, vol. 57, no. 1, pp. 289--300, 1995.
+\end{thebibliography}
+
+\end{document}
